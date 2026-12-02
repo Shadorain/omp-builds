@@ -26,9 +26,9 @@
 
 </div>
 
-An [OMP](https://github.com/can1357/oh-my-pi) extension that keeps your agent's builds off the critical path. In the repositories you turn it on for, every build the agent runs (`cargo test`, `pnpm check`, `pnpm test:e2e`, `bunx playwright test`, whatever you configure) goes to the background, the turn ends, and one line under the editor shows each step's latest result in every checkout, plus what your dev server is serving. When a turn changed code, the agent's final reply stays open above the editor as a work summary.
+An [OMP](https://github.com/can1357/oh-my-pi) extension that keeps your agent's builds off the critical path. In the repositories you turn it on for, every build the agent runs (`cargo test`, `pnpm check`, `pnpm test:e2e`, `bunx playwright test`, whatever you configure) goes to the background, the turn ends, and one line under the editor shows build results, GitHub PR checks and what your dev server is serving. Browse saved work summaries with `/builds summary`.
 
-![The work summary above the editor while cargo, Playwright and a worktree check run](docs/screens/running.webp)
+![Build status while cargo, Playwright and a worktree check run](docs/screens/running.webp)
 
 ## How it works
 
@@ -36,7 +36,8 @@ An [OMP](https://github.com/can1357/oh-my-pi) extension that keeps your agent's 
 - **One status line per project.** Each step (`check`, `test`, `web test:e2e`, …) shows its latest outcome, newest run first; a chain keeps its own order. Builds in other worktrees carry the worktree name (`check@demo-api`), builds started by other OMP sessions in the same repository show as `other pane`, and a build run by a systemd unit carries the unit name. On a narrow terminal the dev server always stays visible; the oldest steps that don't fit fold into `+N`.
 - **Any toolchain.** Track several build commands at once: cargo for the backend, package scripts and Playwright for the frontend. A label keeps two tools' `test` apart.
 - **Dev server awareness.** If the project has a shared dev server running as a systemd user unit, the line says whether it serves this checkout, with its tailnet link in `/builds status`. Other user units named after the project that listen on a port (PR previews, Storybook) are listed too.
-- **Work summaries.** After a turn that edited files (directly or through a subagent) and left background builds or fixers running, the agent's final reply opens as rendered Markdown above the editor, so their results do not scroll it away. It stays while you type and is replaced by the next one; Esc closes it. When nothing is left running, the reply stays visible in the chat and no window opens; `/builds summary` still lists it.
+- **Work summaries.** Replies after turns that edit files are saved without taking focus. `/builds summary` opens a newest-first picker with a Markdown preview; Enter opens the full scrollable report. `/builds summary last` opens the latest report directly. Esc closes it.
+- **GitHub PR checks.** On by default: checks for open PRs on the session's checkout and agent-used worktrees refresh every 30 seconds. CI chips stay distinct from local builds; `/builds status` includes the branch, PR and links. Pending, skipped, neutral and unavailable are not reported as passed. No CI output is injected into model context.
 - **Survives restarts.** Each session's results and summaries are saved to `~/.omp/agent/omp-builds/sessions/<session id>.json`, so `omp -c` or `/resume` brings the status line and `/builds summary` back. A build cut off by the restart shows as stopped; results built from code that changed since are marked stale. Files untouched for 30 days are pruned.
 - **How long it usually takes.** Every step that passes records its time per project in `~/.omp/agent/omp-builds/history/<project>.json`, shared by all sessions. A running step then shows its time so far against the median of its last five passes (`◐ test 1:10/~3:00`), and `/builds status` shows the same for the whole chain. A step in a chain is timed by its own process; failed and stopped runs don't count.
 - **Off everywhere else.** Outside configured repositories the extension does nothing: no rewrite, no line, no window.
@@ -51,6 +52,7 @@ An [OMP](https://github.com/can1357/oh-my-pi) extension that keeps your agent's 
 - Linux: running builds and servers are read from `/proc`, `ss` and `systemctl --user`.
 - Git.
 - Optional: [Tailscale](https://tailscale.com/) for dev-server links (`https://` when `tailscale serve` fronts the port).
+- Optional: authenticated [GitHub CLI](https://cli.github.com/) (`gh auth login`) for PR checks. Missing access shows CI as unavailable; `/builds config ci off` stops polling.
 
 ## Install
 
@@ -114,7 +116,7 @@ A server unit named `<project>*` that runs from this checkout adds `• :3001 �
 | Command | Use it to |
 | --- | --- |
 | `/builds` or `/builds status` | List every tracked build and the project's servers |
-| `/builds summary` | Pick one of this session's work summaries and show it |
+| `/builds summary` | Browse work summaries with a Markdown preview and scrollable report |
 | `/builds summary last` | Show the latest work summary |
 | `/builds clear` | Clear finished results from the status line |
 | `/builds config` | Show the configuration |
@@ -123,7 +125,10 @@ A server unit named `<project>*` that runs from this checkout adds `• :3001 �
 | `/builds config build add [command]` | Track another build command, in every project or this one |
 | `/builds config build remove` | Stop tracking a build command |
 | `/builds config estimates [on\|off]` | Toggle how long running steps usually take (on by default) |
+| `/builds config ci [on\|off]` | Toggle GitHub PR check tracking (on by default) |
 | `/builds config edit` | Edit the JSON in OMP's editor, validated on save |
+
+Esc closes summary, status and configuration windows with either legacy or Kitty keyboard input.
 
 ## Configuration
 
@@ -141,6 +146,8 @@ A **build** is one tool:
 `builds` applies in every project; `projects[].builds` adds builds for one project. With no `builds` key, `cargo` is tracked with the steps `build`, `check`, `test`, `clippy`, `nextest`, `bench` and `doc`.
 
 `estimates` (default `true`) times passing steps and shows how long a running one usually takes; `false` stops both.
+
+`ci` (default `true`) polls open GitHub PR checks for the current checkout and up to five other agent-used checkouts. Set it to `false` to stop GitHub polling. CI reflects the PR head, not uncommitted edits; it is fetched again after restarting rather than saved as a local build result.
 
 | Project key | Meaning |
 | --- | --- |

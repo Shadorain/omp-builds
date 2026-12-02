@@ -1,5 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent';
 import { truncate, visibleWidth } from '@oh-my-pi/pi-tui/text/width';
+import type { CiStep } from './ci';
 import type { DevPin, DevState, Step, StepState } from './types';
 
 export type Theme = ExtensionContext['ui']['theme'];
@@ -41,6 +42,20 @@ function chip(theme: Theme, step: Step, frame: number): string {
 	return `${icon(theme, step.state, frame)} ${name}${busy ? theme.fg('muted', ` ${time}${who}`) : ''}`;
 }
 
+export function ciChip(theme: Theme, check: CiStep, frame: number): string {
+	const state = check.state;
+	const mark =
+		state === 'running' || state === 'pending'
+			? theme.fg('accent', SPINNER[frame % SPINNER.length])
+			: state === 'passed'
+				? theme.fg('success', '✓')
+				: state === 'failed'
+					? theme.fg('error', '✗')
+					: theme.fg(state === 'unavailable' ? 'warning' : 'muted', '■');
+	const suffix = state === 'passed' || state === 'failed' || state === 'running' ? '' : ` (${state})`;
+	return `${mark} ${check.name}${suffix}`;
+}
+
 const DEV_TONE = {
 	live: 'success',
 	'edits not live': 'warning',
@@ -74,6 +89,7 @@ export function statusLine(
 	pin: DevPin | null,
 	root: string | null,
 	frame: number,
+	ci: readonly CiStep[] = [],
 ): string[] {
 	const dot = theme.fg('muted', ' • ');
 	const bar = theme.fg('muted', '  │  ');
@@ -86,6 +102,7 @@ export function statusLine(
 	const tail = servers ? `${bar}${servers}` : '';
 	const room = width - 1 - visibleWidth(tail);
 	const chips = steps.map(s => chip(theme, s, frame));
+	if (ci.length) chips.unshift(...ci.map(check => ciChip(theme, check, frame)));
 	let shown = chips.length;
 	const fits = (n: number) => {
 		const more = n < chips.length ? `${dot}${theme.fg('muted', `+${chips.length - n}`)}` : '';

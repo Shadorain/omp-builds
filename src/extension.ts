@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent';
+import { CiTracker } from './ci';
 import { buildsFor, type Config, DEFAULT_CONFIG, loadConfig } from './config';
 import { type ArgNode, completeArgs } from './completions';
 import { CONFIG_ARGS, configCommand } from './config-command';
@@ -17,19 +18,21 @@ import {
 	stepsOf,
 	withPipefail,
 } from './steps';
-import { answeredUser, finalReply, openSummary, pickSummary } from './summary';
+import { finalReply, openSummary, pickSummary, closeSummary } from './summary';
 import { historyPath, StepHistory } from './history';
 import { formatState, loadState, saveState } from './state';
 import { BuildTracker, settleForeground, startForeground } from './tracker';
 import type { Build, DevPin, Foreground, Project, Run, Step, Summary } from './types';
-import { closeWindow, openWindow, windowOpen } from './window';
+import { closeWindow, openWindow } from './window';
 
 const WIDGET = 'omp-builds';
-// Tools that change files: a turn that used one, here or in a subagent, ends with a summary window.
+// File-changing tool turns save the agent's final reply as a summary.
 const EDIT_TOOLS: Record<string, true> = { edit: true, write: true, ast_edit: true };
 const EDITS_KEY = Symbol.for('omp-builds.edits');
 // Subagents run their own instance of this extension in this process; their edits count too.
 const edits = ((globalThis as Record<symbol, unknown>)[EDITS_KEY] ??= new Map()) as Map<string, number>;
+const CI_ROOTS_KEY = Symbol.for('omp-builds.ci-roots');
+const agentRoots = ((globalThis as Record<symbol, unknown>)[CI_ROOTS_KEY] ??= new Map()) as Map<string, Set<string>>;
 const FRAME_MS = 1_000;
 const SCAN_BUSY_MS = 3_000;
 const SCAN_IDLE_MS = 5_000;
@@ -72,6 +75,11 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 	let loadedFor: Config | null = null;
 	let warnedIssues = '';
 	const tracker = new BuildTracker(buildMatcher(DEFAULT_CONFIG.builds));
+	const ci = new CiTracker();
+	let ciRoots = new Set<string>();
+	let ciEnabled = DEFAULT_CONFIG.ci;
+	let lastCi = 0;
+	let pollingCi = false;
 	let ctxRef: ExtensionContext | null = null;
 	let project: Project | null = null;
 	let pin: DevPin | null = null;
@@ -91,7 +99,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 	let estimates = DEFAULT_CONFIG.estimates;
 	const usual = (step: string) => (estimates ? history.usual(step) : null);
 	let editsSeen = 0;
-	let shownSummary: Summary | null = null;
 	let frame = 0;
 	let lastScan = 0;
 	let lastSlow = 0;
@@ -104,6 +111,15 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 	/** The main session's context while it sits in a supported project. */
 	const live = () => (ctxRef && project && isMain(ctxRef) ? ctxRef : null);
 	const currentTree = (root: string) => trees.get(root) ?? null;
+
+	async function rememberCiRoot(ctx: ExtensionContext, dir: string): Promise<void> {
+		if ((!isMain(ctx) && ctx.agent?.kind !== 'sub') || !(await loadConfig()).config.ci) return;
+		const touched = await projectFor(dir);
+		if (!touched) return;
+		let roots = agentRoots.get(touched.key);
+		if (!roots) agentRoots.set(touched.key, (roots = new Set()));
+		if (roots.size < MAX_STAMPED_ROOTS) roots.add(touched.root);
+	}
 
 	function render(): void {
 		const ctx = live();
@@ -118,7 +134,7 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 			maxSteps: MAX_STEPS,
 			usual,
 		});
-		const want = steps.length > 0;
+		const want = steps.length > 0 || ci.steps().length > 0;
 		if (want !== lineShown) {
 			lineShown = want;
 			requestRender = null;
@@ -128,7 +144,8 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 					? (ui, theme) => {
 							requestRender = () => ui.requestRender();
 							return {
-								render: (width: number) => statusLine(theme, width, steps, pin, project?.root ?? null, frame),
+								render: (width: number) =>
+									statusLine(theme, width, steps, pin, project?.root ?? null, frame, ci.steps()),
 							};
 						}
 					: undefined,
@@ -197,6 +214,14 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		if (!ctx) return;
 		frame++;
 		const busy = tracker.builds.length > 0 || steps.some(s => s.state === 'running' || s.state === 'fixing');
+		if (ciEnabled && !pollingCi && Date.now() - lastCi >= 30_000) {
+			pollingCi = true;
+			lastCi = Date.now();
+			void ci.refresh([...ciRoots]).finally(() => {
+				pollingCi = false;
+				render();
+			});
+		}
 		const now = Date.now();
 		if (!scanning && now - lastScan >= (busy ? SCAN_BUSY_MS : SCAN_IDLE_MS)) {
 			scanning = true;
@@ -232,6 +257,14 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		project = await projectFor(ctx.cwd);
 		tracker.matcher = matcherFor(loaded.config, project?.name ?? null);
 		estimates = loaded.config.estimates;
+		ciEnabled = loaded.config.ci;
+		ci.clear();
+		ciRoots = project ? (agentRoots.get(project.key) ?? new Set<string>()) : new Set<string>();
+		if (project) {
+			ciRoots.add(project.root);
+			agentRoots.set(project.key, ciRoots);
+		}
+		lastCi = 0;
 		const path = project ? historyPath(project.name) : null;
 		if (path !== history.path) {
 			void history.save().catch(() => {});
@@ -246,7 +279,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 			if (ctx !== ctxRef) return;
 			stateSession = sessionId;
 			summaries = saved?.summaries ?? [];
-			shownSummary = null;
 			tracker.reset(saved?.runs ?? []);
 			savedText = saved ? formatState(saved) : formatState({ runs: [], summaries: [] });
 		} else {
@@ -255,6 +287,7 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		}
 		editsSeen = project ? (edits.get(project.key) ?? 0) : 0;
 		closeWindow();
+		closeSummary();
 		if (lineShown) ctx.ui.setWidget(WIDGET, undefined);
 		lineShown = false;
 		pin = null;
@@ -275,18 +308,22 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		if (EDIT_TOOLS[event.toolName]) {
 			const touched = await projectFor(ctx.cwd);
 			if (touched) edits.set(touched.key, (edits.get(touched.key) ?? 0) + 1);
+			await rememberCiRoot(ctx, ctx.cwd);
 			return;
 		}
 		if (event.toolName !== 'bash') return;
 		const input = event.input ?? {};
 		const command = typeof input.command === 'string' ? input.command : '';
-		const here = await projectFor(ctx.cwd);
+		const toolCwd = typeof input.cwd === 'string' ? input.cwd : undefined;
+		const config = (await loadConfig()).config;
+		const commandDir = buildDir(matcherFor(config, null), command, ctx.cwd, toolCwd);
+		await rememberCiRoot(ctx, commandDir);
+		const here = await projectFor(commandDir);
 		if (!here) return;
-		const matcher = matcherFor((await loadConfig()).config, here.name);
+		const matcher = matcherFor(config, here.name);
 		if (!isBuild(matcher, command)) return;
 		const sub = ctx.agent?.kind === 'sub';
 		if (!sub && !isMain(ctx)) return;
-		const toolCwd = typeof input.cwd === 'string' ? input.cwd : undefined;
 		const stampRoot = await checkoutRoot(buildDir(matcher, command, ctx.cwd, toolCwd));
 		const tree = Bun.sleep(STAMP_DELAY_MS).then(() => (stampRoot ? treeStamp(stampRoot) : null));
 		const piped = { ...input, command: withPipefail(command) };
@@ -328,32 +365,20 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		settleForeground(event.toolCallId, event.isError || (typeof code === 'number' && code !== 0));
 	});
 
-	// Shows a summary and remembers it, so the status window can hand the screen back to it.
 	function showSummary(ctx: ExtensionContext, summary: Summary): void {
-		shownSummary = summary;
 		openSummary(ctx, summary);
 	}
 
-	// The agent's own final reply, after a turn that changed code. It opens as a window only when
-	// background jobs are still running: their results will push the reply off screen. With nothing
-	// pending the reply stays where it is, so it is only saved for /builds summary. While a summary
-	// is still up, a turn the agent ran on its own (a finished build or fixer reporting in) replaces
-	// it, or closes it when nothing follows, so the window never goes stale; a turn the user started
-	// without edits leaves it alone. Pops up once the agent stops, so it never lands mid-reply.
-	pi.on('agent_end', async (event, eventCtx) => {
+	// Save the agent's final reply after edits; opening the report is always a user action.
+	pi.on('agent_end', async event => {
 		const ctx = live();
 		if (!ctx || !project) return;
 		const count = edits.get(project.key) ?? 0;
-		if (count === editsSeen && (answeredUser(event.messages) || !windowOpen('summary'))) return;
+		if (count === editsSeen) return;
 		const text = finalReply(event.messages);
 		if (!text) return;
 		editsSeen = count;
-		const summary: Summary = { text, at: new Date().toISOString() };
-		summaries.push(summary);
-		const pending = (eventCtx.getAsyncJobSnapshot?.()?.running.length ?? 0) > 0;
-		if (pending) return showSummary(ctx, summary);
-		shownSummary = null;
-		if (windowOpen('summary')) closeWindow();
+		summaries.push({ text, at: new Date().toISOString() });
 	});
 
 	pi.registerCommand('builds', {
@@ -373,19 +398,14 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 			}
 			if ((verb === 'status' && !arg) || !verb) {
 				const mainRoot = project?.root ?? null;
-				// The summary is sticky: Esc on the status window brings it back.
-				const under = windowOpen('summary') ? shownSummary : null;
-				return openWindow(
-					ctx,
-					'status',
-					`Builds · ${project?.name ?? ''}`,
-					(_ui, theme, width) => statusView(theme, width, runs, { mainRoot, currentTree, pin, frame, usual }),
-					under ? () => showSummary(ctx, under) : undefined,
+				closeSummary();
+				return openWindow(ctx, 'status', `Builds · ${project?.name ?? ''}`, (_ui, theme, width) =>
+					statusView(theme, width, runs, { mainRoot, currentTree, pin, frame, usual, ci: ci.steps() }),
 				);
 			}
 			if (verb !== 'summary' || (arg && arg !== 'last')) return ctx.ui.notify(USAGE, 'info');
 			if (!summaries.length) return ctx.ui.notify('No work summaries in this session yet.', 'info');
-			const summary = arg === 'last' ? (summaries.at(-1) as Summary) : await pickSummary(ctx, summaries);
+			const summary = arg === 'last' ? summaries.at(-1)! : await pickSummary(ctx, summaries);
 			if (summary) showSummary(ctx, summary);
 		},
 	});

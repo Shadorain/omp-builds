@@ -1,7 +1,9 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent';
+import { decodeKey } from '@oh-my-pi/pi-tui/driver/input/keys';
 import type { Theme } from './status-line';
 
 const WIDGET = 'omp-builds-window';
+const KEY_CONTEXT = { kitty: true, backspaceIsCtrl: false };
 
 /** Draws the window's rows at a content width; called on every repaint, so it can show live data. */
 export type WindowBody = (
@@ -31,7 +33,8 @@ export function openWindow(
 ): void {
 	closeOpen?.();
 	const stopListening = ctx.ui.onTerminalInput(data => {
-		if (data !== '\u001b') return undefined;
+		const key = decodeKey(data, KEY_CONTEXT);
+		if (key?.id !== 'escape' || key.kind === 'release') return undefined;
 		close();
 		onEscape?.();
 		return { consume: true };

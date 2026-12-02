@@ -23,8 +23,8 @@ import puppeteer from 'puppeteer-core';
 
 const REPO = resolve(import.meta.dir, '..');
 const COLS = 110;
-const ROWS = 40;
-const KEY = { enter: '\r', escape: '\x1b' };
+const ROWS = 32;
+const KEY = { enter: '\r', escape: '\x1b', down: '\x1b[B', pageDown: '\x1b[6~' };
 const UNITS = ['demo-dev', 'demo-preview-5174'];
 
 // ---------------------------------------------------------------- fixture
@@ -65,6 +65,9 @@ const TAILSCALE = `#!/usr/bin/env bash
 if [ "$1" = status ]; then echo '{"Self":{"DNSName":"devbox.tailnet.ts.net."}}'; else echo '{}'; fi
 `;
 
+const GH = `#!/usr/bin/env bash
+printf '%s\\n' '[{"number":42,"url":"https://github.com/acme/demo/pull/42","headRefOid":"fixture","state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]'
+`;
 // The web side: `pnpm test:e2e` runs a Playwright-like suite.
 const PNPM = `#!/usr/bin/env bash
 echo "Running 3 tests using 2 workers"; sleep 5; echo "  3 passed (4.9s)"
@@ -107,6 +110,7 @@ async function fixture(root: string, port: number) {
 	await git('worktree', 'add', '-q', '-b', 'api', join(root, 'demo-api'));
 	await script(join(bin, 'cargo'), CARGO);
 	await script(join(bin, 'tailscale'), TAILSCALE);
+	await script(join(bin, 'gh'), GH);
 	await script(join(bin, 'pnpm'), PNPM);
 	await writeFile(join(root, 'served'), repo);
 	await writeFile(
@@ -179,6 +183,37 @@ const SUMMARY_2 = [
 	'',
 	'- Rerunning `cargo test` and `pnpm test:e2e` here and `cargo check` in the `demo-api` worktree, all in the background.',
 	'- The preview on `:18732` serves `demo-api`; the dev server serves this checkout.',
+	'',
+	'### Changes',
+	'- Corrected integer addition without changing the function signature or its callers.',
+	'- Kept the greeting fix from the previous turn in the main checkout.',
+	'- Left the demo-api worktree untouched while checking its build.',
+	'- Preserved the existing project layout and Cargo package metadata.',
+	'',
+	'### Validation',
+	'- `cargo test` checks the regression test for positive integer addition.',
+	'- `pnpm test:e2e` exercises the preview against the demo fixture.',
+	'- `cargo check` verifies that the demo-api worktree still compiles.',
+	'- The first `cargo test` failure was expected before the arithmetic fix.',
+	'- The final test run reports one passing test and no failures.',
+	'- The end-to-end run reports three passing tests.',
+	'- The background check completed in the separate demo-api checkout.',
+	'- The local preview remains available at `http://127.0.0.1:18732`.',
+	'- No generated files or temporary test artifacts were added to the repository.',
+	'- The changed code is limited to the implementation under test.',
+	'- Build output is summarized here; detailed process output remains available in the terminal.',
+	'- `git status --short` shows only the intentional source change.',
+	'- The working tree’s main branch contains both requested fixes.',
+	'- The sibling worktree was checked without editing its files.',
+	'- No additional package dependencies were needed.',
+	'- Existing test fixtures and package metadata remain unchanged.',
+	'- The preview checkout serves the same fixture used by the browser test.',
+	'- Background build results were collected before reporting completion.',
+	'- The final report includes the test outcomes and the affected paths.',
+	'',
+	'### Result',
+	'All green. The code fix and the requested checks are complete.',
+	'Long report concludes.',
 ].join('\n');
 const CHECKED = '`cargo check` is clean in `demo-api`.';
 const E2E = 'The end-to-end suite passed: 3 tests.';
@@ -338,14 +373,30 @@ const PROMPT_2 = 'Fix add() and rerun the tests and e2e; check the demo-api work
 
 const STEPS: Step[] = [
 	{ keys: PROMPT_1 },
-	{ keys: KEY.enter, until: 'Work summary' },
-	{ keys: '', until: 'Ask and I will fix it', timeout: 60_000 },
+	{ keys: KEY.enter, until: 'Ask and I will fix it', timeout: 60_000 },
 	{ keys: PROMPT_2 },
 	{ keys: KEY.enter, until: 'check@demo-api 0:0', snap: 'running' },
 	{ keys: '', until: 'All green', timeout: 60_000 },
+	{ keys: '/builds summary' },
+	{ keys: KEY.enter, until: 'Work summaries', snap: 'summary-picker' },
+	{ keys: KEY.enter, until: 'Work summary ·', snap: 'summary-report' },
+	{ keys: KEY.pageDown, until: 'Long report concludes.', snap: 'summary-scrolled' },
+	{ keys: KEY.escape, until: 'All green' },
+	{ keys: '/builds summary last', until: 'Work summary ·' },
+	{ keys: KEY.escape, until: 'All green' },
 	{ keys: '/builds status' },
 	{ keys: KEY.enter, until: 'Builds · demo', snap: 'status' },
 	{ keys: KEY.escape, until: 'All green' },
+	{ keys: '/builds config ci off' },
+	{ keys: KEY.enter, until: 'GitHub PR check tracking is off.' },
+	{ keys: '/builds config' },
+	{ keys: KEY.enter, until: 'GitHub PR checks', snap: 'ci-off' },
+	{ keys: KEY.escape },
+	{ keys: '/builds config ci on' },
+	{ keys: KEY.enter, until: 'GitHub PR check tracking is on.' },
+	{ keys: '/builds config' },
+	{ keys: KEY.enter, until: 'GitHub PR checks', snap: 'ci-on' },
+	{ keys: KEY.escape },
 	{ keys: '/builds config' },
 	{ keys: KEY.enter, until: 'omp-builds config', snap: 'config' },
 	{ keys: KEY.escape },
@@ -443,8 +494,13 @@ function from(top: string) {
 type Panel = { caption?: string; screen: string; crop: (screen: Screen) => Screen };
 
 const IMAGES: Record<string, Panel[]> = {
-	running: [{ screen: 'running', crop: from('Work summary') }],
+	running: [{ screen: 'running', crop: from('check@demo-api') }],
+	'summary-picker': [{ screen: 'summary-picker', crop: from('Work summaries') }],
+	'summary-report': [{ screen: 'summary-report', crop: from('Work summary') }],
+	'summary-scrolled': [{ screen: 'summary-scrolled', crop: from('Work summary') }],
 	status: [{ screen: 'status', crop: from('Builds · demo') }],
+	'ci-off': [{ screen: 'ci-off', crop: from('omp-builds config') }],
+	'ci-on': [{ screen: 'ci-on', crop: from('omp-builds config') }],
 	config: [{ screen: 'config', crop: from('omp-builds config') }],
 };
 

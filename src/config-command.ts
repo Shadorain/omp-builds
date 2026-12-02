@@ -23,7 +23,7 @@ import { openWindow } from './window';
 import type { ArgNode } from './completions';
 
 export const CONFIG_USAGE =
-	'Usage: /builds config [add | remove [name] | build add [command] | build remove | estimates [on | off] | edit]';
+	'Usage: /builds config [add | remove [name] | build add [command] | build remove | estimates [on | off] | ci [on | off] | edit]';
 
 export const CONFIG_ARGS: ArgNode = {
 	word: 'config',
@@ -47,6 +47,14 @@ export const CONFIG_ARGS: ArgNode = {
 				{ word: 'off', description: 'Stop timing steps and hide the usual time' },
 			],
 		},
+		{
+			word: 'ci',
+			description: 'Track GitHub PR checks for agent checkouts',
+			next: [
+				{ word: 'on', description: 'Show PR checks in the status line' },
+				{ word: 'off', description: 'Stop polling PR checks' },
+			],
+		},
 		{ word: 'edit', description: 'Edit the whole JSON file' },
 	],
 };
@@ -67,6 +75,7 @@ function configView(theme: Theme, width: number, loaded: LoadedConfig, here: str
 	}
 	const estimates = config.estimates ? theme.fg('success', 'on') : muted('off');
 	lines.push('', `${muted('Usual step times')}  ${estimates}`);
+	lines.push(`${muted('GitHub PR checks')}  ${config.ci ? theme.fg('success', 'on') : muted('off')}`);
 	lines.push('', muted('Every project'), ...config.builds.map(b => buildRow(theme, b)), '');
 	if (!config.projects.length) lines.push(muted('No projects yet. /builds config add enables this repository.'));
 	for (const p of config.projects) {
@@ -257,7 +266,9 @@ export async function configCommand(
 	const loaded = await loadConfig();
 	const [verb, ...rest] = args;
 	if (!verb) {
-		return openWindow(ctx, 'config', 'omp-builds config', (_ui, theme, width) => configView(theme, width, loaded, here));
+		return openWindow(ctx, 'config', 'omp-builds config', (_ui, theme, width) =>
+			configView(theme, width, loaded, here),
+		);
 	}
 	// A broken file can only be repaired as a whole; quick edits would overwrite it with defaults.
 	const config = loaded.issues.length ? null : loaded.config;
@@ -272,6 +283,15 @@ export async function configCommand(
 		const estimates = rest[0] ? rest[0] === 'on' : !config.estimates;
 		const done = estimates ? 'Running steps now show how long they usually take.' : 'Usual step times are off.';
 		return save(ctx, { ...config, estimates }, done, onChange);
+	}
+	if (verb === 'ci' && rest.length <= 1 && (!rest[0] || rest[0] === 'on' || rest[0] === 'off')) {
+		const ci = rest[0] ? rest[0] === 'on' : !config.ci;
+		return save(
+			ctx,
+			{ ...config, ci },
+			ci ? 'GitHub PR check tracking is on.' : 'GitHub PR check tracking is off.',
+			onChange,
+		);
 	}
 	ctx.ui.notify(CONFIG_USAGE, 'info');
 }

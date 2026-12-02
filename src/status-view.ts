@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import { truncate } from '@oh-my-pi/pi-tui/text/width';
-import { clock, devChip, span, type Theme } from './status-line';
+import type { CiStep } from './ci';
+import { ciChip, clock, devChip, span, type Theme } from './status-line';
 import type { DevPin, DevServer, DevState, Run, RunState } from './types';
 
 export interface StatusViewOptions {
@@ -10,6 +11,7 @@ export interface StatusViewOptions {
 	frame: number;
 	/** How long a step usually takes when it passes; null with no history. */
 	usual(step: string): number | null;
+	ci?: readonly CiStep[];
 }
 
 const DEV_MEANING: Record<DevState, string> = {
@@ -80,7 +82,19 @@ function took(run: Run, usual: (step: string) => number | null): string {
 /** Every tracked run, running first, then newest first: one row each. The dev server sits at the bottom. */
 export function statusView(theme: Theme, width: number, runs: Run[], options: StatusViewOptions): string[] {
 	const { mainRoot, currentTree, pin, frame, usual } = options;
-	const dev = pin ? devRows(theme, pin, mainRoot) : [];
+	const dev = [
+		...(options.ci?.length
+			? [
+					'',
+					theme.fg('muted', 'GitHub PR checks'),
+					...options.ci.map(
+						check =>
+							`${ciChip(theme, check, frame)} · ${check.branch}${check.pr ? ` · #${check.pr}` : ''}${check.url ? ` · ${check.url}` : ''}`,
+					),
+				]
+			: []),
+		...(pin ? devRows(theme, pin, mainRoot) : []),
+	];
 	if (!runs.length) {
 		return [theme.fg('muted', 'No builds tracked in this session yet.'), ...dev].map(l => truncate(l, width));
 	}

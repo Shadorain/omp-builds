@@ -9,6 +9,11 @@ describe('parseConfig', () => {
 		expect(parseConfig({})).toEqual({ config: DEFAULT_CONFIG });
 	});
 
+	test('CI can be disabled without changing build tracking and rejects non-booleans', () => {
+		expect(parseConfig({ ci: false })).toEqual({ config: { ...DEFAULT_CONFIG, ci: false } });
+		expect(issues({ ci: 'off' })[0]).toStartWith('ci:');
+	});
+
 	test('rejects what would silently misbehave: typos, duplicate names, bad regexes, conflicting deploy sources', () => {
 		expect(issues({ builds: [{ command: 'cargo auto', step: ['test'] }] })).toEqual(['builds.0.step: must be removed']);
 		expect(issues({ builds: [{ command: [] }] })).toHaveLength(1);
