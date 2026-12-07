@@ -37,7 +37,7 @@ An [OMP](https://github.com/can1357/oh-my-pi) extension that keeps your agent's 
 - **Any toolchain.** Track several build commands at once: cargo for the backend, package scripts and Playwright for the frontend. A label keeps two tools' `test` apart.
 - **Dev server awareness.** If the project has a shared dev server running as a systemd user unit, the line says whether it serves this checkout, with its tailnet link in `/builds status`. Other user units named after the project that listen on a port (PR previews, Storybook) are listed too.
 - **Work summaries.** Replies after turns that edit files are saved without taking focus. `/builds summary` opens a newest-first picker with a Markdown preview; Enter opens the full scrollable report. `/builds summary last` opens the latest report directly. Esc closes it.
-- **GitHub PR checks.** On by default: checks for open PRs on the session's checkout and agent-used worktrees refresh every 30 seconds. CI chips stay distinct from local builds; `/builds status` includes the branch, PR and links. Pending, skipped, neutral and unavailable are not reported as passed. No CI output is injected into model context.
+- **GitHub PR checks.** On by default: open PRs in this project's GitHub repository refresh every 30 seconds, including teammates' PRs and detached checkouts. One compact CI chip counts failed, running/pending, passed and inactive PRs; `?` counts lookup failures. `/builds status` shows each PR's branch, check summary and failure details. No CI output is injected into model context.
 - **Survives restarts.** Each session's results and summaries are saved to `~/.omp/agent/omp-builds/sessions/<session id>.json`, so `omp -c` or `/resume` brings the status line and `/builds summary` back. A build cut off by the restart shows as stopped; results built from code that changed since are marked stale. Files untouched for 30 days are pruned.
 - **How long it usually takes.** Every step that passes records its time per project in `~/.omp/agent/omp-builds/history/<project>.json`, shared by all sessions. A running step then shows its time so far against the median of its last five passes (`◐ test 1:10/~3:00`), and `/builds status` shows the same for the whole chain. A step in a chain is timed by its own process; failed and stopped runs don't count.
 - **Off everywhere else.** Outside configured repositories the extension does nothing: no rewrite, no line, no window.
@@ -91,6 +91,8 @@ Restart OMP after installing or updating. `/reload-plugins` does not reload exte
 | ■ | Cancelled |
 
 A gray step name means the code changed after that result was built. Each checkout keeps its own steps and is judged against its own code.
+
+`CI ✗2 ◐1 ✓4` counts PRs: two failing, one running or awaiting checks, four passing. `–` counts cancelled, skipped or neutral PRs. A single `CI ?1` means one repository lookup failed; `/builds status` gives the reason instead of repeating unavailable chips.
 
 ### Dev server states
 
@@ -147,7 +149,7 @@ A **build** is one tool:
 
 `estimates` (default `true`) times passing steps and shows how long a running one usually takes; `false` stops both.
 
-`ci` (default `true`) polls open GitHub PR checks for the current checkout and up to five other agent-used checkouts. Set it to `false` to stop GitHub polling. CI reflects the PR head, not uncommitted edits; it is fetched again after restarting rather than saved as a local build result.
+`ci` (default `true`) polls the newest 100 open GitHub PRs once per repository, regardless of local branch names, detached HEADs or PR author. Set it to `false` to stop GitHub polling. CI reflects the PR head, not uncommitted edits; it is fetched again after restarting rather than saved as a local build result.
 
 | Project key | Meaning |
 | --- | --- |

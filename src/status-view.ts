@@ -89,7 +89,7 @@ export function statusView(theme: Theme, width: number, runs: Run[], options: St
 					theme.fg('muted', 'GitHub PR checks'),
 					...options.ci.map(
 						check =>
-							`${ciChip(theme, check, frame)} · ${check.branch}${check.pr ? ` · #${check.pr}` : ''}${check.url ? ` · ${check.url}` : ''}`,
+							`${ciChip(theme, check, frame)}${check.branch ? ` · ${check.branch}` : ''}${check.detail ? ` · ${check.detail}` : ''}${check.url ? ` · ${check.url}` : ''}`,
 					),
 				]
 			: []),

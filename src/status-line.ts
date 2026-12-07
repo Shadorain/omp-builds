@@ -42,18 +42,59 @@ function chip(theme: Theme, step: Step, frame: number): string {
 	return `${icon(theme, step.state, frame)} ${name}${busy ? theme.fg('muted', ` ${time}${who}`) : ''}`;
 }
 
+function ciMark(theme: Theme, state: CiStep['state'], frame: number): string {
+	switch (state) {
+		case 'running':
+		case 'pending':
+			return theme.fg('accent', SPINNER[frame % SPINNER.length]);
+		case 'passed':
+			return theme.fg('success', '✓');
+		case 'failed':
+			return theme.fg('error', '✗');
+		case 'unavailable':
+			return theme.fg('warning', '?');
+		default:
+			return theme.fg('muted', '–');
+	}
+}
+
 export function ciChip(theme: Theme, check: CiStep, frame: number): string {
-	const state = check.state;
-	const mark =
-		state === 'running' || state === 'pending'
-			? theme.fg('accent', SPINNER[frame % SPINNER.length])
-			: state === 'passed'
-				? theme.fg('success', '✓')
-				: state === 'failed'
-					? theme.fg('error', '✗')
-					: theme.fg(state === 'unavailable' ? 'warning' : 'muted', '■');
-	const suffix = state === 'passed' || state === 'failed' || state === 'running' ? '' : ` (${state})`;
-	return `${mark} ${check.name}${suffix}`;
+	const label = check.pr === null ? (check.repo ?? 'CI') : `#${check.pr}`;
+	return `${ciMark(theme, check.state, frame)} ${label} ${check.state}`;
+}
+
+export function ciSummary(theme: Theme, checks: readonly CiStep[], frame: number): string {
+	let failed = 0,
+		running = 0,
+		passed = 0,
+		inactive = 0,
+		unavailable = 0;
+	for (const check of checks) {
+		switch (check.state) {
+			case 'failed':
+				failed++;
+				break;
+			case 'running':
+			case 'pending':
+				running++;
+				break;
+			case 'passed':
+				passed++;
+				break;
+			case 'unavailable':
+				unavailable++;
+				break;
+			default:
+				inactive++;
+		}
+	}
+	const counts: string[] = [];
+	if (failed) counts.push(`${ciMark(theme, 'failed', frame)}${failed}`);
+	if (running) counts.push(`${ciMark(theme, 'running', frame)}${running}`);
+	if (passed) counts.push(`${ciMark(theme, 'passed', frame)}${passed}`);
+	if (inactive) counts.push(`${ciMark(theme, 'skipped', frame)}${inactive}`);
+	if (unavailable) counts.push(`${ciMark(theme, 'unavailable', frame)}${unavailable}`);
+	return `CI ${counts.join(' ')}`;
 }
 
 const DEV_TONE = {
@@ -102,7 +143,7 @@ export function statusLine(
 	const tail = servers ? `${bar}${servers}` : '';
 	const room = width - 1 - visibleWidth(tail);
 	const chips = steps.map(s => chip(theme, s, frame));
-	if (ci.length) chips.unshift(...ci.map(check => ciChip(theme, check, frame)));
+	if (ci.length) chips.unshift(ciSummary(theme, ci, frame));
 	let shown = chips.length;
 	const fits = (n: number) => {
 		const more = n < chips.length ? `${dot}${theme.fg('muted', `+${chips.length - n}`)}` : '';

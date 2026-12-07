@@ -26,6 +26,8 @@ const COLS = 110;
 const ROWS = 32;
 const KEY = { enter: '\r', escape: '\x1b', down: '\x1b[B', pageDown: '\x1b[6~' };
 const UNITS = ['demo-dev', 'demo-preview-5174'];
+/** Set once the fixture bin exists; `gh` treats this file as one auth failure. */
+let ghMarker = '';
 
 // ---------------------------------------------------------------- fixture
 
@@ -65,8 +67,42 @@ const TAILSCALE = `#!/usr/bin/env bash
 if [ "$1" = status ]; then echo '{"Self":{"DNSName":"devbox.tailnet.ts.net."}}'; else echo '{}'; fi
 `;
 
+// Repo-wide open PRs. `--head` / `--author` are the misses this fixture exists to catch: they return [].
+const GH_BODY = JSON.stringify([
+	{
+		number: 42,
+		url: 'https://github.com/acme/demo/pull/42',
+		headRefName: 'api',
+		headRefOid: 'fixture-api',
+		state: 'OPEN',
+		statusCheckRollup: [{ name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+	},
+	{
+		number: 43,
+		url: 'https://github.com/acme/demo/pull/43',
+		headRefName: 'feature',
+		headRefOid: 'fixture-feature',
+		state: 'OPEN',
+		statusCheckRollup: [{ name: 'cargo test', status: 'COMPLETED', conclusion: 'FAILURE' }],
+	},
+	{
+		number: 44,
+		url: 'https://github.com/acme/demo/pull/44',
+		headRefName: 'preview',
+		headRefOid: 'fixture-preview',
+		state: 'OPEN',
+		statusCheckRollup: [{ name: 'e2e', status: 'IN_PROGRESS', conclusion: null }],
+	},
+]);
 const GH = `#!/usr/bin/env bash
-printf '%s\\n' '[{"number":42,"url":"https://github.com/acme/demo/pull/42","headRefOid":"fixture","state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]'
+if [ -f "$(dirname "$0")/gh-fail" ]; then
+	echo 'authentication required' >&2
+	exit 1
+fi
+case " $* " in
+	*" --head "*|*" --head="*|*" --author "*|*" --author="*) printf '%s\\n' '[]'; exit 0 ;;
+esac
+printf '%s\\n' '${GH_BODY}'
 `;
 // The web side: `pnpm test:e2e` runs a Playwright-like suite.
 const PNPM = `#!/usr/bin/env bash
@@ -111,6 +147,7 @@ async function fixture(root: string, port: number) {
 	await script(join(bin, 'cargo'), CARGO);
 	await script(join(bin, 'tailscale'), TAILSCALE);
 	await script(join(bin, 'gh'), GH);
+	ghMarker = join(bin, 'gh-fail');
 	await script(join(bin, 'pnpm'), PNPM);
 	await writeFile(join(root, 'served'), repo);
 	await writeFile(
@@ -366,16 +403,33 @@ const text = (row: Cell[]) =>
 		.trimEnd();
 
 /** Type `keys`, wait until `until` is on screen (pressing Enter again once if a completion swallowed it), then keep it as `snap`. */
-type Step = { keys: string; until?: string; snap?: string; timeout?: number };
+type Step = {
+	keys: string;
+	until?: string | string[];
+	snap?: string;
+	timeout?: number;
+	/** Arm the gh failure marker before typing, so the next config refresh polls the error. */
+	failGh?: boolean;
+	/** Diagnostic that must appear on exactly one row of the snap. */
+	once?: string;
+};
 
 const PROMPT_1 = 'Make greeting() return "hello, world" and run the tests.';
+/** One status-line chip: fail, then running+pending, then pass. `◐` stands in for any spinner frame. */
+const CI_COUNTS = 'CI ✗1 ◐1 ✓1';
+const CI_PASS = '✓ #42 passed · api · 1 passed · https://github.com/acme/demo/pull/42';
+const CI_FAIL = '✗ #43 failed · feature · 1 failed · cargo test · https://github.com/acme/demo/pull/43';
+const CI_RUN = '◐ #44 running · preview · 1 running · https://github.com/acme/demo/pull/44';
+const CI_DOWN = 'CI ?1';
+const CI_UNAVAILABLE = '? acme/demo unavailable · authentication required';
+
 const PROMPT_2 = 'Fix add() and rerun the tests and e2e; check the demo-api worktree too.';
 
 const STEPS: Step[] = [
 	{ keys: PROMPT_1 },
 	{ keys: KEY.enter, until: 'Ask and I will fix it', timeout: 60_000 },
 	{ keys: PROMPT_2 },
-	{ keys: KEY.enter, until: 'check@demo-api 0:0', snap: 'running' },
+	{ keys: KEY.enter, until: ['check@demo-api 0:0', CI_COUNTS], snap: 'running' },
 	{ keys: '', until: 'All green', timeout: 60_000 },
 	{ keys: '/builds summary' },
 	{ keys: KEY.enter, until: 'Work summaries', snap: 'summary-picker' },
@@ -385,9 +439,9 @@ const STEPS: Step[] = [
 	{ keys: '/builds summary last', until: 'Work summary ·' },
 	{ keys: KEY.escape, until: 'All green' },
 	{ keys: '/builds status' },
-	{ keys: KEY.enter, until: 'Builds · demo', snap: 'status' },
+	{ keys: KEY.enter, until: [CI_FAIL, CI_PASS, CI_RUN], snap: 'status' },
 	{ keys: KEY.escape, until: 'All green' },
-	{ keys: '/builds config ci off' },
+	{ failGh: true, keys: '/builds config ci off' },
 	{ keys: KEY.enter, until: 'GitHub PR check tracking is off.' },
 	{ keys: '/builds config' },
 	{ keys: KEY.enter, until: 'GitHub PR checks', snap: 'ci-off' },
@@ -396,7 +450,10 @@ const STEPS: Step[] = [
 	{ keys: KEY.enter, until: 'GitHub PR check tracking is on.' },
 	{ keys: '/builds config' },
 	{ keys: KEY.enter, until: 'GitHub PR checks', snap: 'ci-on' },
-	{ keys: KEY.escape },
+	{ keys: KEY.escape, until: CI_DOWN },
+	{ keys: '/builds status' },
+	{ keys: KEY.enter, until: CI_UNAVAILABLE, snap: 'ci-unavailable', once: CI_UNAVAILABLE },
+	{ keys: KEY.escape, until: 'All green' },
 	{ keys: '/builds config' },
 	{ keys: KEY.enter, until: 'omp-builds config', snap: 'config' },
 	{ keys: KEY.escape },
@@ -416,24 +473,36 @@ async function drive(): Promise<Record<string, Screen>> {
 		await parsed.promise;
 		return snapshot(term);
 	};
-	const visible = async (needle: string) => (await screen()).some(row => text(row).includes(needle));
-	const waitFor = async (needle: string, timeout = 30_000) => {
+	const visible = async (needle: string | string[]) => {
+		const rows = (await screen()).map(text);
+		const needles = Array.isArray(needle) ? needle : [needle];
+		return needles.every(item =>
+			rows.some(row =>
+				item.includes('◐')
+					? ['◐', '◓', '◑', '◒'].some(frame => row.includes(item.replaceAll('◐', frame)))
+					: row.includes(item),
+			),
+		);
+	};
+	const waitFor = async (needle: string | string[], timeout = 30_000) => {
+		const needles = Array.isArray(needle) ? needle : [needle];
+		const label = needles.join(' + ');
 		const deadline = Date.now() + timeout;
 		let nudged = false;
 		while (Date.now() < deadline) {
-			if (await visible(needle)) {
+			if (await visible(needles)) {
 				// Let the frame that drew it finish.
 				await Bun.sleep(400);
 				return;
 			}
-			if (!nudged && Date.now() > deadline - timeout + 2_000 && needle.includes('·')) {
+			if (!nudged && Date.now() > deadline - timeout + 2_000 && needles.some(item => item.includes('·'))) {
 				pty.write(KEY.enter);
 				nudged = true;
 			}
 			await Bun.sleep(100);
 		}
 		const dump = (await screen()).map(text).join('\n');
-		throw new Error(`"${needle}" never appeared. Screen:\n${dump}`);
+		throw new Error(`"${label}" never appeared. Screen:\n${dump}`);
 	};
 	try {
 		if (!model.port) throw new Error('mock model server has no port');
@@ -460,10 +529,16 @@ async function drive(): Promise<Record<string, Screen>> {
 		await waitFor('Demo model');
 		const snaps: Record<string, Screen> = {};
 		for (const step of STEPS) {
+			if (step.failGh) await writeFile(ghMarker, '1');
 			if (step.keys) pty.write(step.keys);
 			if (step.until) await waitFor(step.until, step.timeout);
 			else await Bun.sleep(400);
 			if (step.snap) snaps[step.snap] = await screen();
+			if (step.once) {
+				const rows = (snaps[step.snap ?? ''] ?? (await screen())).map(text);
+				const hits = rows.filter(row => row.includes(step.once!)).length;
+				if (hits !== 1) throw new Error(`expected one "${step.once}", saw ${hits}\n${rows.filter(Boolean).join('\n')}`);
+			}
 		}
 		return snaps;
 	} finally {
@@ -502,6 +577,7 @@ const IMAGES: Record<string, Panel[]> = {
 	'ci-off': [{ screen: 'ci-off', crop: from('omp-builds config') }],
 	'ci-on': [{ screen: 'ci-on', crop: from('omp-builds config') }],
 	config: [{ screen: 'config', crop: from('omp-builds config') }],
+	'ci-unavailable': [{ screen: 'ci-unavailable', crop: from('authentication required') }],
 };
 
 const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

@@ -31,8 +31,6 @@ const EDIT_TOOLS: Record<string, true> = { edit: true, write: true, ast_edit: tr
 const EDITS_KEY = Symbol.for('omp-builds.edits');
 // Subagents run their own instance of this extension in this process; their edits count too.
 const edits = ((globalThis as Record<symbol, unknown>)[EDITS_KEY] ??= new Map()) as Map<string, number>;
-const CI_ROOTS_KEY = Symbol.for('omp-builds.ci-roots');
-const agentRoots = ((globalThis as Record<symbol, unknown>)[CI_ROOTS_KEY] ??= new Map()) as Map<string, Set<string>>;
 const FRAME_MS = 1_000;
 const SCAN_BUSY_MS = 3_000;
 const SCAN_IDLE_MS = 5_000;
@@ -76,7 +74,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 	let warnedIssues = '';
 	const tracker = new BuildTracker(buildMatcher(DEFAULT_CONFIG.builds));
 	const ci = new CiTracker();
-	let ciRoots = new Set<string>();
 	let ciEnabled = DEFAULT_CONFIG.ci;
 	let lastCi = 0;
 	let pollingCi = false;
@@ -111,15 +108,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 	/** The main session's context while it sits in a supported project. */
 	const live = () => (ctxRef && project && isMain(ctxRef) ? ctxRef : null);
 	const currentTree = (root: string) => trees.get(root) ?? null;
-
-	async function rememberCiRoot(ctx: ExtensionContext, dir: string): Promise<void> {
-		if ((!isMain(ctx) && ctx.agent?.kind !== 'sub') || !(await loadConfig()).config.ci) return;
-		const touched = await projectFor(dir);
-		if (!touched) return;
-		let roots = agentRoots.get(touched.key);
-		if (!roots) agentRoots.set(touched.key, (roots = new Set()));
-		if (roots.size < MAX_STAMPED_ROOTS) roots.add(touched.root);
-	}
 
 	function render(): void {
 		const ctx = live();
@@ -217,7 +205,7 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		if (ciEnabled && !pollingCi && Date.now() - lastCi >= 30_000) {
 			pollingCi = true;
 			lastCi = Date.now();
-			void ci.refresh([...ciRoots]).finally(() => {
+			void ci.refresh(project ? [project.root] : []).finally(() => {
 				pollingCi = false;
 				render();
 			});
@@ -259,11 +247,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		estimates = loaded.config.estimates;
 		ciEnabled = loaded.config.ci;
 		ci.clear();
-		ciRoots = project ? (agentRoots.get(project.key) ?? new Set<string>()) : new Set<string>();
-		if (project) {
-			ciRoots.add(project.root);
-			agentRoots.set(project.key, ciRoots);
-		}
 		lastCi = 0;
 		const path = project ? historyPath(project.name) : null;
 		if (path !== history.path) {
@@ -308,7 +291,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		if (EDIT_TOOLS[event.toolName]) {
 			const touched = await projectFor(ctx.cwd);
 			if (touched) edits.set(touched.key, (edits.get(touched.key) ?? 0) + 1);
-			await rememberCiRoot(ctx, ctx.cwd);
 			return;
 		}
 		if (event.toolName !== 'bash') return;
@@ -317,7 +299,6 @@ export default function ompBuilds(pi: ExtensionAPI): void {
 		const toolCwd = typeof input.cwd === 'string' ? input.cwd : undefined;
 		const config = (await loadConfig()).config;
 		const commandDir = buildDir(matcherFor(config, null), command, ctx.cwd, toolCwd);
-		await rememberCiRoot(ctx, commandDir);
 		const here = await projectFor(commandDir);
 		if (!here) return;
 		const matcher = matcherFor(config, here.name);
